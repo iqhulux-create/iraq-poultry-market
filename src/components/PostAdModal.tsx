@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { getAndroidBridge, requestRewardedAd, useBackHandler } from '../utils/androidBridge';
+import { ADS_ENABLED } from '../utils/ads';
 import { compressSelectedImage } from '../services/postImages';
 import {
   X,
@@ -114,7 +115,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
   }, [isOpen, currentUserPhone]);
 
   useEffect(() => {
-    if (!isOpen || rewardStage !== 'watching') return;
+    if (!ADS_ENABLED || !isOpen || rewardStage !== 'watching') return;
     // في التطبيق ينتظر النشر نتيجة إعلان AdMob الحقيقيّ، فلا عدّاد محاكى
     if (nativeAdRef.current) return;
     if (adCountdown <= 0) {
@@ -518,6 +519,11 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
     if (!uploadedImages) return;
 
     if (isPinned) {
+      // الإعلانات معطّلة: يُثبَّت الإعلان فور نشره، بلا إعلان مكافأة ولا عدّاد
+      if (!ADS_ENABLED) {
+        publishAdToFirebase(true, uploadedImages);
+        return;
+      }
       setAdCountdown(5);
       setRewardStage('prompt');
       return;
@@ -526,6 +532,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
   };
 
   const handleStartWatchingAd = () => {
+    if (!ADS_ENABLED) return;
     // داخل تطبيق أندرويد: إعلان المكافأة الحقيقيّ من AdMob عبر الجسر، ولا يُثبَّت الإعلان إلا بعد إكمال المشاهدة
     const bridge = getAndroidBridge();
     if (bridge) {
@@ -926,7 +933,9 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
               </div>
               <span className="text-slate-600 block mt-1 leading-relaxed">
                 {isPinned
-                  ? 'سيُطلب منك مشاهدة إعلان قصير مجاناً ثم يُثبّت إعلانك في الأعلى بشارة «مميز مثبت».'
+                  ? ADS_ENABLED
+                    ? 'سيُطلب منك مشاهدة إعلان قصير مجاناً ثم يُثبّت إعلانك في الأعلى بشارة «مميز مثبت».'
+                    : 'سيُثبّت إعلانك في الأعلى بشارة «مميز مثبت» فور نشره.'
                   : 'فعّل هذا الخيار لنشر إعلانك بشارة «مميز مثبت» في أعلى القائمة مجاناً.'}
               </span>
             </div>
@@ -968,7 +977,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
         </form>
 
         {/* Rewarded Ad Modal (Prompt -> 5-second Simulated Ad -> Auto Publish) */}
-        {rewardStage !== 'idle' && (
+        {ADS_ENABLED && rewardStage !== 'idle' && (
           <div className="fixed inset-0 z-60 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
             <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-sm w-full p-6 text-center text-white relative shadow-2xl">
               <div className="flex items-center justify-between mb-4 text-xs text-slate-400">
