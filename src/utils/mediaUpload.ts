@@ -837,11 +837,11 @@ async function uploadVideoToGoogleDriveViaAppsScript(
 }
 
 const PUBLIC_CATEGORY_IMAGES: Record<CategoryId, string> = {
-  all: '/images/poultry_rooster_iraq_1793487643523.jpg',
-  poultry: '/images/poultry_rooster_iraq_1793487643523.jpg',
-  birds: '/images/pigeon_iraqi_zaajil_1793487645000.jpg',
-  feed: '/images/poultry_feed_supplies_1793487722608.jpg',
-  vet: '/images/veterinary_poultry_vitamins_1793487645672.jpg',
+  all: `${import.meta.env.BASE_URL}images/poultry_rooster_iraq_1793487643523.jpg`,
+  poultry: `${import.meta.env.BASE_URL}images/poultry_rooster_iraq_1793487643523.jpg`,
+  birds: `${import.meta.env.BASE_URL}images/pigeon_iraqi_zaajil_1793487645000.jpg`,
+  feed: `${import.meta.env.BASE_URL}images/poultry_feed_supplies_1793487722608.jpg`,
+  vet: `${import.meta.env.BASE_URL}images/veterinary_poultry_vitamins_1793487645672.jpg`,
 };
 
 function buildTemporaryStudioImageUrl(

@@ -4,7 +4,6 @@ import {
   set,
   get,
   update,
-  remove,
   onValue,
   runTransaction,
   query,
@@ -15,8 +14,20 @@ import {
   endBefore,
   DataSnapshot,
   Unsubscribe,
+  serverTimestamp,
 } from 'firebase/database';
 import { FIREBASE_POSTS_PATH, rtdb } from '../firebase';
+import {
+  POST_IMAGES_PATH,
+  preparePostImages,
+  rememberPostImages,
+  idbDelete,
+} from './postImages';
+import {
+  createOwnerToken,
+  getOwnerToken,
+  forgetOwnerToken,
+} from '../utils/ownerToken';
 import { CategoryId, Listing } from '../types';
 import {
   MediaImageItem,
@@ -28,6 +39,65 @@ import { removeMyPublishedPostId } from '../utils/phoneAuth';
 
 export const AD_EXPIRATION_DAYS = 15;
 export const AD_EXPIRATION_MS = AD_EXPIRATION_DAYS * 24 * 60 * 60 * 1000;
+
+export const DAILY_LIMIT_PER_PHONE = 3;
+export const MAX_PINNED_POSTS = 5;
+const IRAQ_UTC_OFFSET_MS = 3 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** يحوّل الرقم العراقيّ إلى صيغة ثابتة من 10 أرقام تبدأ بـ7، أو سلسلة فارغة إن لم يكن صحيحًا. */
+export function normalizePhoneKey(phone: string): string {
+  // الأرقام العربيّة الهنديّة والفارسيّة تُحوَّل إلى أرقام غربيّة قبل الفحص
+  let digits = String(phone || '')
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/\D/g, '');
+  if (digits.startsWith('00964')) digits = digits.slice(5);
+  else if (digits.startsWith('964')) digits = digits.slice(3);
+  if (digits.startsWith('0')) digits = digits.slice(1);
+  return /^7\d{9}$/.test(digits) ? digits : '';
+}
+
+/** يوم النشر بتوقيت العراق، رقمًا صحيحًا (عدد الأيّام منذ 1970). */
+export function iraqDayKey(ms: number): number {
+  return Math.floor((ms + IRAQ_UTC_OFFSET_MS) / DAY_MS);
+}
+
+/** وقت الخادم التقريبيّ: ساعة الجهاز مصحّحة بفرق الخادم الذي يعطيه Firebase. */
+export async function getServerNowMs(): Promise<number> {
+  try {
+    const snap = await get(dbRef(rtdb, '.info/serverTimeOffset'));
+    const offset = Number(snap.val()) || 0;
+    return Date.now() + offset;
+  } catch {
+    return Date.now();
+  }
+}
+
+/** يجد خانة تثبيت فارغة من 5 خانات: خانة لم تُستعمل، أو منشورها حُذف، أو انتهت مدّته. */
+async function findFreePinSlot(serverNow: number): Promise<number | undefined> {
+  const snap = await get(dbRef(rtdb, 'pinSlots'));
+  const slots = (snap.val() || {}) as Record<string, { postId?: string; createdAt?: number }>;
+  for (let i = 0; i < MAX_PINNED_POSTS; i++) {
+    const slot = slots[String(i)];
+    if (!slot || !slot.postId) return i;
+    if (Number(slot.createdAt) <= serverNow - AD_EXPIRATION_MS) return i;
+    const postSnap = await get(dbRef(rtdb, `${FIREBASE_POSTS_PATH}/${slot.postId}/id`));
+    if (!postSnap.exists()) return i;
+  }
+  return undefined;
+}
+
+/** حذف منشور مع صوره ومفتاح مالكه في كتابة واحدة. */
+function buildPostRemovalUpdates(key: string, withProof = false): Record<string, null> {
+  return {
+    [`${FIREBASE_POSTS_PATH}/${key}`]: null,
+    [`${POST_IMAGES_PATH}/${key}`]: null,
+    [`postOwners/${key}`]: null,
+    // عند حذف المنتهي يُحذف إثبات «تم البيع» القديم معه، وعند حذف المالك يُكتب الإثبات في الكتابة نفسها فلا يُحذف
+    ...(withProof ? { [`ownerProofs/${key}`]: null } : {}),
+  };
+}
 
 export function isPostExpired(
   createdAtMs: number | undefined,
@@ -55,8 +125,10 @@ function cleanupExpiredPostsInBackground(expiredKeys: string[]): void {
   void Promise.allSettled(
     keysToDelete.map(async (key) => {
       try {
-        await remove(getPostDocRef(key));
+        await update(dbRef(rtdb), buildPostRemovalUpdates(key, true));
         removeMyPublishedPostId(key);
+        forgetOwnerToken(key);
+        void idbDelete(key);
       } catch {
         attemptedExpiredCleanupIds.delete(key);
       }
@@ -87,6 +159,10 @@ export interface FirebasePostRecord {
   images?: string[];
   video: string;
   'is-pinned': boolean;
+  pinSlot?: number;
+  imageCount?: number;
+  phoneKey?: string;
+  dayKey?: number;
   date: string;
   createdAt?: number;
   reports?: number;
@@ -343,26 +419,82 @@ export function prepareOptimisticFirebasePost(input: PublishFirebasePostInput): 
   );
 
   const commitToFirebase = async (): Promise<Listing> => {
-    const hostedImageUrls = (
-      await Promise.all(activeImages.map((imgItem) => ensureHostedImageUrl(imgItem)))
-    ).filter((url) => /^https?:\/\//i.test(url));
+    // الصور تُضغط على الجهاز وتُحفظ في القاعدة نفسها، بلا أيّ خدمة صور خارجيّة
+    let prepared: { thumb: string; full: string[] };
+    try {
+      prepared = await preparePostImages(activeImages);
+    } catch (err) {
+      throw new Error(err instanceof Error ? err.message : 'تعذر تجهيز الصور.');
+    }
 
-    if (activeImages.length > 0 && hostedImageUrls.length !== activeImages.length) {
-      throw new Error('فشل رفع الصورة إلى ImgBB، يرجى إعادة المحاولة مرة أخرى.');
+    const phoneKey = normalizePhoneKey(cleanPhone);
+    if (!phoneKey) {
+      throw new Error('رقم الهاتف مطلوب للنشر، يرجى إدخال رقم عراقي صحيح يبدأ بـ 07.');
+    }
+
+    const serverNow = await getServerNowMs();
+    const dayKey = iraqDayKey(serverNow);
+    const ownerToken = createOwnerToken(postId);
+
+    // عدّاد النشر اليوميّ لهذا الرقم (تفرضه قواعد القاعدة أيضًا)
+    const countRef = dbRef(rtdb, `dailyCounts/${phoneKey}/${dayKey}`);
+    const countSnap = await getWithTimeout(get(countRef), 15000).catch(() => null);
+    const currentCount = Number(countSnap?.val()?.n ?? 0) || 0;
+    if (currentCount >= DAILY_LIMIT_PER_PHONE) {
+      throw new Error(
+        'لقد وصلت للحد الأقصى المسموح به للنشر اليوم (3 إعلانات يومياً)، يمكنك النشر مجدداً غداً'
+      );
+    }
+
+    // خانة التثبيت: 5 خانات على الأكثر في التطبيق كلّه
+    let pinSlot: number | undefined;
+    if (input.isPinned) {
+      pinSlot = await findFreePinSlot(serverNow);
+      if (pinSlot === undefined) {
+        throw new Error(
+          'الإعلانات المميزة المثبتة ممتلئة حالياً (5 إعلانات)، يمكنك النشر كإعلان عادي أو المحاولة لاحقاً.'
+        );
+      }
     }
 
     const postRecord: FirebasePostRecord = {
       ...optimisticRecord,
-      image: hostedImageUrls[0] || '',
-      ...(hostedImageUrls.length > 0 ? { images: hostedImageUrls } : {}),
+      // الرقم يُحفظ بصيغة واحدة (07 ثمّ تسعة أرقام) مهما كُتب (مسافات، شرطات، أرقام عربيّة، 964+)
+      phone: `0${phoneKey}`,
+      phoneKey,
+      dayKey,
+      image: prepared.thumb,
+      imageCount: prepared.full.length,
+      'is-pinned': pinSlot !== undefined,
+      ...(pinSlot !== undefined ? { pinSlot } : {}),
     };
-    if (hostedImageUrls.length === 0) {
-      delete postRecord.images;
+    delete (postRecord as Partial<FirebasePostRecord>).images;
+    delete (postRecord as Partial<FirebasePostRecord>).reports;
+    delete (postRecord as Partial<FirebasePostRecord>).status;
+    delete (postRecord as Partial<FirebasePostRecord>).isSold;
+
+    const updates: Record<string, unknown> = {
+      [`${FIREBASE_POSTS_PATH}/${postId}`]: {
+        ...postRecord,
+        createdAt: serverTimestamp(),
+      },
+      [`postOwners/${postId}`]: ownerToken,
+      [`dailyCounts/${phoneKey}/${dayKey}`]: { n: currentCount + 1, last: postId },
+    };
+    if (prepared.full.length > 0) {
+      const imagesNode: Record<string, string> = {};
+      prepared.full.forEach((url, idx) => {
+        imagesNode[String(idx)] = url;
+      });
+      updates[`${POST_IMAGES_PATH}/${postId}`] = imagesNode;
+    }
+    if (pinSlot !== undefined) {
+      updates[`pinSlots/${pinSlot}`] = { postId, createdAt: serverTimestamp() };
     }
 
     try {
       await Promise.race([
-        set(targetPostRef, postRecord),
+        update(dbRef(rtdb), updates),
         new Promise<never>((_, reject) =>
           setTimeout(
             () =>
@@ -371,17 +503,21 @@ export function prepareOptimisticFirebasePost(input: PublishFirebasePostInput): 
                   'استغرق الحفظ وقتاً أطول من المعتاد، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.'
                 )
               ),
-            20000
+            25000
           )
         ),
       ]);
     } catch (err) {
+      forgetOwnerToken(postId);
       throw new Error(formatFirebaseErrorMessage(err));
     }
 
+    rememberPostImages(postId, prepared.full);
+    void ownerToken;
+
     return mapFirebasePostToListing(
       postId,
-      postRecord as unknown as Record<string, unknown>,
+      { ...postRecord, createdAt: serverNow, images: prepared.full } as unknown as Record<string, unknown>,
       {
         breed: input.breed?.trim() || undefined,
       }
@@ -463,6 +599,7 @@ export function mapFirebasePostToListing(
     imageUrl: finalImages[0],
     image: finalImages[0],
     images: finalImages,
+    imageCount: Math.max(0, Math.min(5, Number(raw.imageCount ?? 0) || 0)),
     sellerName,
     seller_name: sellerName,
     phone,
@@ -644,7 +781,9 @@ export async function cleanupExpiredFirebasePosts(
         if (expiredTargets.length > 0) {
           const results = await Promise.allSettled(
             expiredTargets.map(async ({ key, id }) => {
-              await remove(getPostDocRef(key));
+              await update(dbRef(rtdb), buildPostRemovalUpdates(key, true));
+              forgetOwnerToken(key);
+              void idbDelete(key);
               attemptedExpiredCleanupIds.add(key);
               removeMyPublishedPostId(key);
               if (id && id !== key) {
@@ -907,8 +1046,17 @@ export function subscribeToFirebasePosts(
 
 export async function deleteFirebasePost(postId: string): Promise<void> {
   if (!postId) return;
+  const token = getOwnerToken(postId);
+  if (!token) {
+    throw new Error('لا يمكن حذف هذا الإعلان إلا من الجهاز الذي نُشر منه.');
+  }
   try {
-    await remove(getPostDocRef(postId));
+    await update(dbRef(rtdb), {
+      [`ownerProofs/${postId}`]: { at: serverTimestamp(), token },
+      ...buildPostRemovalUpdates(postId),
+    });
+    forgetOwnerToken(postId);
+    void idbDelete(postId);
   } catch (err) {
     throw new Error(formatFirebaseErrorMessage(err));
   }
@@ -963,7 +1111,14 @@ export async function toggleFirebasePostSoldStatus(
 
   try {
     const nextSold = Boolean(isSold);
-    await update(getPostDocRef(cleanId), { isSold: nextSold });
+    const token = getOwnerToken(cleanId);
+    if (!token) {
+      throw new Error('لا يمكن تعديل حالة هذا الإعلان إلا من الجهاز الذي نُشر منه.');
+    }
+    await update(dbRef(rtdb), {
+      [`ownerProofs/${cleanId}`]: { at: serverTimestamp(), token },
+      [`${FIREBASE_POSTS_PATH}/${cleanId}/isSold`]: nextSold,
+    });
     return nextSold;
   } catch (err) {
     throw new Error(formatFirebaseErrorMessage(err));

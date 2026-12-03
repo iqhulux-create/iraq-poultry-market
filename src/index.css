@@ -1,4 +1,14 @@
-@import "tailwindcss";
+/* استيراد Tailwind طبقةً طبقة بالصيغة الموثّقة، وهو مطابق لـ@import "tailwindcss"؛ إلّا أنّ preflight نسخة محلّيّة بقيمتين احتياطيّتين لخطّي الموقع */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "./preflight-cairo.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+/* رصّتا Tailwind الافتراضيّتان تُستبدلان: الموقع خطّه Cairo، والنصّ الأحاديّ بـJetBrains Mono المحمَّل في index.html */
+@theme {
+  --font-sans: "Cairo", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
 
 @layer base {
   * {
@@ -6,7 +16,7 @@
   }
 
   body {
-    font-family: 'Cairo', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: 'Cairo', sans-serif;
   }
 }
 

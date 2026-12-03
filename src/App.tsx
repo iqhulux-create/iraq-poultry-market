@@ -19,6 +19,8 @@ import { PostAdModal } from './components/PostAdModal';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { ReportConfirmModal } from './components/ReportConfirmModal';
 import { AboutAppModal } from './components/AboutAppModal';
+import { OfflineBanner } from './components/OfflineBanner';
+import { useBackHandler } from './utils/androidBridge';
 import { MARKETPLACE_WEB_APP_URL } from './utils/mediaUpload';
 import {
   getMyPublishedPostIds,
@@ -192,6 +194,15 @@ export default function App() {
       }
     };
   }, []);
+
+  // زرّ الرجوع في تطبيق أندرويد يغلق النافذة المفتوحة الأحدث أوّلًا، ثمّ يرجع من «إعلاناتي» إلى الرئيسية
+  useBackHandler(showMyAds, () => setShowMyAds(false));
+  useBackHandler(selectedListing !== null, () => setSelectedListing(null));
+  useBackHandler(isCityModalOpen, () => setIsCityModalOpen(false));
+  useBackHandler(isPostAdModalOpen, () => setIsPostAdModalOpen(false));
+  useBackHandler(isAboutAppModalOpen, () => setIsAboutAppModalOpen(false));
+  useBackHandler(isDeleteModalOpen, () => setIsDeleteModalOpen(false));
+  useBackHandler(isReportModalOpen, () => setIsReportModalOpen(false));
 
   const loadLiveBanners = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -560,9 +571,14 @@ export default function App() {
   // Share Listing (Native mobile share sheet or copy formatted details to clipboard)
   const handleShareListing = async (listing: Listing, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const appUrl =
-      typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin
+    // داخل تطبيق أندرويد عنوان الصفحة داخليّ لا يفتحه غيره، فيُشارَك رابط الموقع العامّ
+    const PUBLIC_SITE_URL = 'https://iqhulux-create.github.io/iraq-poultry-market/';
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+    const appUrl = origin.includes('appassets.androidplatform.net')
+      ? PUBLIC_SITE_URL
+      : origin
+        ? `${origin}${import.meta.env.BASE_URL}`
         : '';
     const shareText = [
       `🐓 ${listing.title}`,
@@ -1092,6 +1108,8 @@ export default function App() {
           <span className="truncate">{toastMessage}</span>
         </div>
       )}
+
+      <OfflineBanner />
 
       {/* Modals */}
       <ListingDetailModal

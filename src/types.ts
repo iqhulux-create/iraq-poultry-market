@@ -20,6 +20,8 @@ export interface Listing {
   imageUrl: string;
   image?: string;
   images?: string[];
+  /** عدد الصور الكاملة المحفوظة في postImages/{id}، وتُجلب عند فتح الإعلان */
+  imageCount?: number;
   videoUrl?: string;
   video?: string;
   sellerName: string;

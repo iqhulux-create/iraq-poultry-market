@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getDatabase } from 'firebase/database';
+import { getDatabase, connectDatabaseEmulator } from 'firebase/database';
 
 const DEFAULT_RTDB_URL =
   'https://iraqipoultrymarket-default-rtdb.europe-west1.firebasedatabase.app';
@@ -29,3 +29,13 @@ export const firebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 export const rtdb = getDatabase(firebaseApp, firebaseConfig.databaseURL);
+
+// للاختبار المحلّيّ وحده: بناء الاختبار يضبط VITE_RTDB_EMULATOR=127.0.0.1:9000 فيتّصل بمحاكي Firebase لا بالقاعدة الحيّة.
+// النسخة المنشورة لا تضبطه، فلا أثر له فيها.
+const rtdbEmulator =
+  typeof import.meta !== 'undefined' &&
+  (import.meta as { env?: Record<string, string> }).env?.VITE_RTDB_EMULATOR;
+if (rtdbEmulator) {
+  const [host, port] = String(rtdbEmulator).split(':');
+  connectDatabaseEmulator(rtdb, host || '127.0.0.1', Number(port) || 9000);
+}

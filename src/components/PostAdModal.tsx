@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { getAndroidBridge, requestRewardedAd, useBackHandler } from '../utils/androidBridge';
+import { compressSelectedImage } from '../services/postImages';
 import {
   X,
   Plus,
@@ -12,12 +14,8 @@ import {
 } from 'lucide-react';
 import { CategoryId, Listing } from '../types';
 import { IRAQI_GOVERNORATES } from '../data/mockData';
-import {
-  MAX_IMAGES,
-  MediaImageItem,
-  uploadImageToImgBB,
-} from '../utils/mediaUpload';
-import { prepareOptimisticFirebasePost } from '../services/firebasePosts';
+import { MAX_IMAGES, MediaImageItem } from '../utils/mediaUpload';
+import { normalizePhoneKey, prepareOptimisticFirebasePost } from '../services/firebasePosts';
 import { moderateAdContent } from '../utils/contentModeration';
 import {
   canPublishToday,
@@ -73,7 +71,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
   const [phone, setPhone] = useState(initialSellerProfile?.phone || currentUserPhone);
   const [breed, setBreed] = useState('');
 
-  // Media Section State (Up to 5 images compressed to max 800px / 0.75 and hosted on ImgBB)
+  // Media Section State (Up to 5 images compressed to max 800px / 0.75 and stored in Firebase RTDB postImages)
   const [images, setImages] = useState<MediaImageItem[]>([]);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -83,6 +81,9 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [rewardStage, setRewardStage] = useState<'idle' | 'prompt' | 'watching'>('idle');
   const [adCountdown, setAdCountdown] = useState(5);
+  const nativeAdRef = useRef(false);
+  // زرّ الرجوع في أندرويد يغلق نافذة «شاهد إعلانًا» وحدها، ويبقى النموذج بما كُتب فيه
+  useBackHandler(isOpen && rewardStage === 'prompt', () => setRewardStage('idle'));
 
   const imageInputRef = useRef<HTMLInputElement>(null);
   const phoneInputRef = useRef<HTMLInputElement>(null);
@@ -114,6 +115,8 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || rewardStage !== 'watching') return;
+    // في التطبيق ينتظر النشر نتيجة إعلان AdMob الحقيقيّ، فلا عدّاد محاكى
+    if (nativeAdRef.current) return;
     if (adCountdown <= 0) {
       publishFeaturedRef.current();
       return;
@@ -128,11 +131,11 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
 
   const getFallbackPreviewByCategory = (cat: CategoryId) => {
     const map: Record<CategoryId, string> = {
-      all: '/images/poultry_rooster_iraq_1793487643523.jpg',
-      poultry: '/images/poultry_rooster_iraq_1793487643523.jpg',
-      birds: '/images/pigeon_iraqi_zaajil_1793487645000.jpg',
-      feed: '/images/poultry_feed_supplies_1793487722608.jpg',
-      vet: '/images/veterinary_poultry_vitamins_1793487645672.jpg',
+      all: `${import.meta.env.BASE_URL}images/poultry_rooster_iraq_1793487643523.jpg`,
+      poultry: `${import.meta.env.BASE_URL}images/poultry_rooster_iraq_1793487643523.jpg`,
+      birds: `${import.meta.env.BASE_URL}images/pigeon_iraqi_zaajil_1793487645000.jpg`,
+      feed: `${import.meta.env.BASE_URL}images/poultry_feed_supplies_1793487722608.jpg`,
+      vet: `${import.meta.env.BASE_URL}images/veterinary_poultry_vitamins_1793487645672.jpg`,
     };
     return map[cat] || map.poultry;
   };
@@ -157,7 +160,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
       return Promise.reject(new Error(errMsg));
     }
 
-    const uploadPromise = uploadImageToImgBB(source)
+    const uploadPromise = compressSelectedImage(source)
       .then((directUrl) => {
         if (!cancelledIdsRef.current.has(item.id)) {
           setImages((prev) =>
@@ -179,7 +182,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
         const msg =
           err instanceof Error && err.message
             ? err.message
-            : 'فشل رفع الصورة إلى ImgBB، يرجى المحاولة مرة أخرى.';
+            : 'تعذر تجهيز الصورة، يرجى المحاولة مرة أخرى.';
         if (!cancelledIdsRef.current.has(item.id)) {
           setImages((prev) =>
             prev.map((existing) =>
@@ -323,8 +326,8 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
       return false;
     }
 
-    if (!phone.trim()) {
-      setFormError('يرجى إدخال رقم هاتف للتواصل معك');
+    if (!phone.trim() || !normalizePhoneKey(phone)) {
+      setFormError('رقم الهاتف إجباري للنشر، يرجى إدخال رقم عراقي صحيح يبدأ بـ 07');
       formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       phoneInputRef.current?.focus();
       return false;
@@ -378,7 +381,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
     const failedImage = currentImages.find((img) => img.uploadStatus === 'error');
     if (failedImage) {
       const msg =
-        'فشل رفع الصورة إلى ImgBB. يرجى الضغط على "إعادة" أو حذف الصورة الفاشلة ثم المحاولة مرة أخرى.';
+        'تعذر تجهيز إحدى الصور. يرجى الضغط على "إعادة" أو حذف الصورة ثم المحاولة مرة أخرى.';
       setMediaError(msg);
       setFormError(msg);
       formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -386,7 +389,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
     }
 
     const needsUpload = currentImages.some(
-      (img) => !img.remoteUrl || !/^https?:\/\//i.test(img.remoteUrl)
+      (img) => !img.remoteUrl || !/^(https?:\/\/|data:image\/)/i.test(img.remoteUrl)
     );
     if (!needsUpload) {
       return currentImages;
@@ -396,7 +399,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
     try {
       const resolvedUrls = await Promise.all(
         currentImages.map(async (img) => {
-          if (img.remoteUrl && /^https?:\/\//i.test(img.remoteUrl)) {
+          if (img.remoteUrl && /^(https?:\/\/|data:image\/)/i.test(img.remoteUrl)) {
             return img.remoteUrl;
           }
           const pendingPromise = uploadPromisesRef.current.get(img.id);
@@ -416,7 +419,7 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'فشل رفع الصورة إلى ImgBB، يرجى التحقق من الاتصال والمحاولة مرة أخرى.';
+          : 'تعذر تجهيز الصورة، يرجى المحاولة مرة أخرى.';
       setMediaError(msg);
       setFormError(msg);
       formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -439,10 +442,10 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
 
     const attachedImages = (verifiedImages ?? imagesRef.current).slice(0, MAX_IMAGES);
     const hasMissingRemoteUrl = attachedImages.some(
-      (img) => !img.remoteUrl || !/^https?:\/\//i.test(img.remoteUrl)
+      (img) => !img.remoteUrl || !/^(https?:\/\/|data:image\/)/i.test(img.remoteUrl)
     );
     if (hasMissingRemoteUrl) {
-      const msg = 'فشل رفع الصورة إلى ImgBB، يرجى إعادة المحاولة قبل النشر.';
+      const msg = 'تعذر تجهيز الصورة، يرجى إعادة المحاولة قبل النشر.';
       setRewardStage('idle');
       setMediaError(msg);
       setFormError(msg);
@@ -523,6 +526,31 @@ export const PostAdModal: React.FC<PostAdModalProps> = ({
   };
 
   const handleStartWatchingAd = () => {
+    // داخل تطبيق أندرويد: إعلان المكافأة الحقيقيّ من AdMob عبر الجسر، ولا يُثبَّت الإعلان إلا بعد إكمال المشاهدة
+    const bridge = getAndroidBridge();
+    if (bridge) {
+      nativeAdRef.current = true;
+      setRewardStage('watching');
+      requestRewardedAd(bridge)
+        .finally(() => {
+          nativeAdRef.current = false;
+        })
+        .then((earned) => {
+          if (earned) {
+            publishFeaturedRef.current();
+          } else {
+            setRewardStage('idle');
+            setFormError('لم تكتمل مشاهدة الإعلان، فلم يُثبَّت إعلانك. يمكنك المحاولة مرة أخرى أو النشر كإعلان عادي.');
+            formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        })
+        .catch(() => {
+          setRewardStage('idle');
+          setFormError('تعذر تحميل الإعلان الآن، يرجى المحاولة بعد قليل أو النشر كإعلان عادي.');
+          formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+      return;
+    }
     setAdCountdown(5);
     setRewardStage('watching');
   };

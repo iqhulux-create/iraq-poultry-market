@@ -25,6 +25,8 @@ import {
   useOptimizedImages,
 } from '../utils/imageMemory';
 import { ImageLightbox } from './ImageLightbox';
+import { fetchPostImages } from '../services/postImages';
+import { useBackHandler } from '../utils/androidBridge';
 
 interface ListingDetailModalProps {
   listing: Listing | null;
@@ -61,8 +63,31 @@ export const ListingDetailModal: React.FC<ListingDetailModalProps> = ({
   const scrollRafRef = useRef<number | null>(null);
   const activeIndexRef = useRef(0);
 
+  // زرّ الرجوع في أندرويد يغلق عارض الصور قبل نافذة الإعلان
+  useBackHandler(isLightboxOpen, () => setIsLightboxOpen(false));
+
+  // الصور الكاملة محفوظة في القاعدة منفصلة عن المنشور، فتُجلب عند فتح الإعلان (ومن ذاكرة الجهاز إن سبق تنزيلها)
+  const [fullImages, setFullImages] = useState<string[] | null>(null);
+  useEffect(() => {
+    setFullImages(null);
+    if (!listing || !listing.imageCount) return;
+    let cancelled = false;
+    fetchPostImages(listing.id)
+      .then((imgs) => {
+        if (!cancelled && imgs.length > 0) setFullImages(imgs);
+      })
+      .catch(() => {
+        // تبقى المصغّرة معروضة إن تعذّر الجلب
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [listing?.id, listing?.imageCount]);
+
   const rawGalleryImages = listing
-    ? parseImagesField(listing.images, listing.image || listing.imageUrl)
+    ? fullImages && fullImages.length > 0
+      ? fullImages
+      : parseImagesField(listing.images, listing.image || listing.imageUrl)
     : [];
   const galleryImages = useOptimizedImages(rawGalleryImages);
   const totalImages = galleryImages.length;

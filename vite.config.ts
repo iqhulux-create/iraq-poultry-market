@@ -4,7 +4,9 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
-  return { base: '/iraq-poultry-market/',
+  return {
+    // نسخة التطبيق تُحمَّل من داخل الـAPK على جذر النطاق، ونسخة GitHub Pages على مسار المستودع
+    base: process.env.ANDROID_BUILD === '1' ? '/' : '/iraq-poultry-market/',
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
